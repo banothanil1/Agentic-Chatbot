@@ -5,7 +5,6 @@ from chatbot_workflow_tool_rag_hitl_backend import (
 )
 
 from langchain_core.messages import (
-    BaseMessage,
     HumanMessage,
     AIMessage,
     ToolMessage
@@ -60,6 +59,33 @@ def load_conversation(thread_id):
 
 
 # ============================================================
+# Generate Conversation Title
+# ============================================================
+
+def get_thread_title(thread_id):
+
+    messages = load_conversation(thread_id)
+
+    for message in messages:
+
+        if isinstance(message, HumanMessage):
+
+            title = message.content
+
+            if not isinstance(title, str):
+                title = str(title)
+
+            title = title.strip().replace("\n", " ")
+
+            if len(title) > 35:
+                title = title[:35] + "..."
+
+            return title
+
+    return "New Conversation"
+
+
+# ============================================================
 # HITL - Check Pending Interruptions
 # ============================================================
 
@@ -73,7 +99,6 @@ def get_pending_interrupt():
 
     state = chatbot.get_state(config)
 
-    # Check whether LangGraph has a pending interruption
     for task in state.tasks:
 
         if task.interrupts:
@@ -127,6 +152,7 @@ def stream_ai_response(input_data, config):
             if isinstance(message_chunk, AIMessage):
 
                 if message_chunk.content:
+
                     yield message_chunk.content
 
     with st.chat_message("assistant"):
@@ -147,6 +173,101 @@ def stream_ai_response(input_data, config):
 
 
 # ============================================================
+# HITL - Resume LangGraph Workflow
+# ============================================================
+
+def resume_workflow(human_decision):
+
+    config = {
+        "configurable": {
+            "thread_id": st.session_state["thread_id"]
+        },
+        "metadata": {
+            "thread_id": st.session_state["thread_id"]
+        },
+        "run_name": "chat_trace"
+    }
+
+    with st.spinner(
+        f"Resuming workflow: {human_decision}"
+    ):
+
+        try:
+
+            with st.chat_message("assistant"):
+
+                status_holder = {"box": None}
+
+                def resume_stream():
+
+                    for message_chunk, metadata in chatbot.stream(
+                        Command(
+                            resume=human_decision
+                        ),
+                        config=config,
+                        stream_mode="messages"
+                    ):
+
+                        # Tool execution status
+                        if isinstance(message_chunk, ToolMessage):
+
+                            tool_name = getattr(
+                                message_chunk,
+                                "name",
+                                "tool"
+                            )
+
+                            if status_holder["box"] is None:
+
+                                status_holder["box"] = st.status(
+                                    f"🔧 Executing {tool_name}...",
+                                    expanded=True
+                                )
+
+                            else:
+
+                                status_holder["box"].update(
+                                    label=f"🔧 Executing {tool_name}...",
+                                    state="running"
+                                )
+
+                        # Stream AI response
+                        if isinstance(message_chunk, AIMessage):
+
+                            if message_chunk.content:
+
+                                yield message_chunk.content
+
+                ai_message = st.write_stream(
+                    resume_stream()
+                )
+
+                if status_holder["box"] is not None:
+
+                    status_holder["box"].update(
+                        label="✅ Workflow completed",
+                        state="complete",
+                        expanded=False
+                    )
+
+            # Save assistant response
+            if ai_message:
+
+                st.session_state["message_history"].append({
+                    "role": "assistant",
+                    "content": ai_message
+                })
+
+            st.rerun()
+
+        except Exception as error:
+
+            st.error(
+                f"Error while resuming workflow: {error}"
+            )
+
+
+# ============================================================
 # HITL - Approval Interface
 # ============================================================
 
@@ -159,7 +280,7 @@ def display_hitl_approval():
 
     st.warning("⏸️ Human Approval Required")
 
-    # Display the interruption message
+    # Display interruption message
     st.info(pending_interrupt)
 
     col1, col2 = st.columns(2)
@@ -186,108 +307,16 @@ def display_hitl_approval():
 
 
 # ============================================================
-# HITL - Resume LangGraph Workflow
-# ============================================================
-
-def resume_workflow(human_decision):
-
-    config = {
-        "configurable": {
-            "thread_id": st.session_state["thread_id"]
-        },
-        "metadata": {
-            "thread_id": st.session_state["thread_id"]
-        },
-        "run_name": "chat_trace"
-    }
-
-    with st.spinner(
-        f"Resuming workflow with human decision: {human_decision}"
-    ):
-
-        try:
-
-            with st.chat_message("assistant"):
-
-                status_holder = {"box": None}
-
-                def resume_stream():
-
-                    for message_chunk, metadata in chatbot.stream(
-                        Command(
-                            resume=human_decision
-                        ),
-                        config=config,
-                        stream_mode="messages"
-                    ):
-
-                        if isinstance(message_chunk, ToolMessage):
-
-                            tool_name = getattr(
-                                message_chunk,
-                                "name",
-                                "tool"
-                            )
-
-                            if status_holder["box"] is None:
-
-                                status_holder["box"] = st.status(
-                                    f"🔧 Executing {tool_name}...",
-                                    expanded=True
-                                )
-
-                            else:
-
-                                status_holder["box"].update(
-                                    label=f"🔧 Executing {tool_name}...",
-                                    state="running"
-                                )
-
-                        if isinstance(message_chunk, AIMessage):
-
-                            if message_chunk.content:
-                                yield message_chunk.content
-
-                ai_message = st.write_stream(
-                    resume_stream()
-                )
-
-                if status_holder["box"] is not None:
-
-                    status_holder["box"].update(
-                        label="✅ Workflow completed",
-                        state="complete",
-                        expanded=False
-                    )
-
-            # Save the resumed AI response
-            if ai_message:
-
-                st.session_state["message_history"].append({
-                    "role": "assistant",
-                    "content": ai_message
-                })
-
-            # Refresh UI
-            st.rerun()
-
-        except Exception as error:
-
-            st.error(
-                f"Error while resuming workflow: {error}"
-            )
-
-
-# ============================================================
 # Streamlit Page Configuration
 # ============================================================
 
 st.set_page_config(
     page_title="Agentic Chatbot",
-    page_icon="🤖"
+    page_icon="🤖",
+    layout="wide"
 )
 
-st.title("Agentic Chatbot with LangGraph")
+st.title("🤖 Agentic Chatbot with LangGraph")
 
 
 # ============================================================
@@ -315,28 +344,49 @@ add_thread(
 
 
 # ============================================================
-# Sidebar - Conversation Management
+# Sidebar - Conversation History
 # ============================================================
 
-st.sidebar.title("My Conversations")
+st.sidebar.title("Conversation History")
 
 
-if st.sidebar.button("➕ New Chat"):
+# New Chat Button
+if st.sidebar.button(
+    "➕ New Chat",
+    use_container_width=True
+):
 
     reset_chat()
 
     st.rerun()
 
 
+# Display conversation titles instead of thread IDs
 for thread_id in st.session_state["chat_threads"][::-1]:
 
+    conversation_title = get_thread_title(thread_id)
+
+    is_selected = (
+        thread_id == st.session_state["thread_id"]
+    )
+
+    button_label = (
+        f"📌 {conversation_title}"
+        if is_selected
+        else f"💬 {conversation_title}"
+    )
+
     if st.sidebar.button(
-        str(thread_id),
-        key=thread_id
+        button_label,
+        key=f"conversation_{thread_id}",
+        use_container_width=True,
+        help=f"Thread ID: {thread_id}"
     ):
 
+        # Select conversation
         st.session_state["thread_id"] = thread_id
 
+        # Load saved messages
         messages = load_conversation(thread_id)
 
         temp_messages = []
@@ -355,7 +405,6 @@ for thread_id in st.session_state["chat_threads"][::-1]:
 
                 continue
 
-            # Avoid displaying empty assistant messages
             if message.content:
 
                 temp_messages.append({
@@ -390,7 +439,7 @@ display_hitl_approval()
 # Chat Input with PDF Upload
 # ============================================================
 
-# Check whether the current conversation is interrupted
+# Disable chat input when HITL approval is pending
 is_interrupted = (
     get_pending_interrupt() is not None
 )
@@ -493,7 +542,7 @@ if user_input:
     }
 
 
-    # Execute workflow and stream response
+    # Execute workflow
     ai_message = stream_ai_response(
         {
             "messages": [
@@ -504,7 +553,7 @@ if user_input:
     )
 
 
-    # Save assistant response if available
+    # Save assistant response
     if ai_message:
 
         st.session_state["message_history"].append({
@@ -513,7 +562,7 @@ if user_input:
         })
 
 
-    # Check whether HITL interruption occurred
+    # Check for pending HITL interruption
     if get_pending_interrupt() is not None:
 
         st.rerun()
